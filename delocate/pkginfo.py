@@ -26,5 +26,5 @@ def read_pkg_info(path: bytes | str | PathLike) -> Message:
 
 def write_pkg_info(path: bytes | str | PathLike, message: Message) -> None:
     """Write to a PKG-INFO or METADATA file."""
-    with open(path, "w", encoding="utf-8") as out:
+    with open(path, "w", encoding="utf-8", newline="\n") as out:
         Generator(out, mangle_from_=False, maxheaderlen=0).flatten(message)

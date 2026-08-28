@@ -33,7 +33,9 @@ from typing_extensions import deprecated
 from .libsana import (
     DelocationError,
     _allow_all,
+    filter_system_libs,
     get_rp_stripper,
+    is_resolved_subpath,
     stripped_lib_dict,
     tree_libs,
     tree_libs_from_directory,
@@ -63,6 +65,18 @@ logger = logging.getLogger(__name__)
 DLC_PREFIX = "/DLC/"
 
 _PLATFORM_REGEXP = re.compile(r"macosx_(\d+)_(\d+)_(\w+)")
+
+
+def posix_relpath(
+    path: str | os.PathLike[str],
+    start: str | os.PathLike[str],
+) -> str:
+    """Return path relative to start using posix separators (/)."""
+    # We use os.path.relpath here since Path.relative_to doesn't support
+    # relative sibling paths. E.g., relpath("foo", "bar") == "../foo",
+    # but Path("foo").relative_to(Path("bar")) raises an error.
+    rel = relpath(path, start)
+    return Path(rel).as_posix()
 
 
 def delocate_tree_libs(
@@ -166,7 +180,7 @@ def _analyze_tree_libs(
             # @rpath, etc, at this point should never happen.
             raise DelocationError(f"{required} was expected to be resolved.")
         r_ed_base = basename(required)
-        if relpath(required, rp_root_path).startswith(".."):
+        if not is_resolved_subpath(required, rp_root_path):
             # Not local, plan to copy
             if r_ed_base in copied_basenames:
                 raise DelocationError(
@@ -236,7 +250,7 @@ def _update_install_names(
     for required in files_to_delocate:
         # Set relative path for local library
         for requiring, orig_install_name in lib_dict[required].items():
-            req_rel = relpath(required, dirname(requiring))
+            req_rel = posix_relpath(required, dirname(requiring))
             new_install_name = "@loader_path/" + req_rel
             if orig_install_name == new_install_name:
                 logger.info(
@@ -407,11 +421,6 @@ def _copy_required(
 
 def _dylibs_only(filename: str) -> bool:
     return filename.endswith(".so") or filename.endswith(".dylib")
-
-
-def filter_system_libs(libname: str) -> bool:
-    """Return False for system libraries."""
-    return not (libname.startswith("/usr/lib") or libname.startswith("/System"))
 
 
 def _delocate_filter_function(
@@ -959,16 +968,19 @@ def _update_wheelfile(wheel_dir: Path, wheel_name: str) -> None:
     _name, _version, _, platform_tag_set = parse_wheel_filename(wheel_name)
     (file_path,) = wheel_dir.glob("*.dist-info/WHEEL")
     info = read_pkg_info(file_path)
-
+    delocate_generator = _get_delocate_generator_header()
+    gen_key, gen_val = delocate_generator
     # Update tags to match current wheel name
     del info["Tag"]
+    info._headers = [
+        (k, v) for (k, v) in info._headers
+        if not (k.lower() == gen_key.lower() and v == gen_val)
+    ]
     for tag in platform_tag_set:
         info.add_header("Tag", str(tag))
 
     # Mark wheel as modifed by this version of Delocate
-    delocate_generator = _get_delocate_generator_header()
-    if delocate_generator not in info.items():
-        info.add_header(*delocate_generator)
+    info.add_header(*delocate_generator)
 
     write_pkg_info(file_path, info)
 
@@ -1100,7 +1112,7 @@ def delocate_wheel(
         ]
         _make_install_name_ids_unique(
             libraries=libraries_in_lib_path,
-            install_id_prefix=DLC_PREFIX + relpath(lib_sdir, wheel_dir),
+            install_id_prefix=DLC_PREFIX + posix_relpath(lib_sdir, wheel_dir),
         )
         out_wheel_ = Path(out_wheel)
         out_wheel_fixed = _check_and_update_wheel_name(
